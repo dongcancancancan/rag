@@ -1,0 +1,12 @@
+{
+    "llm_api_key": "sk-702851ac338d4c3b92e647a62a6e7298",
+    "llm_base_url": "https://api.deepseek.com",
+    "llm_model_name": "deepseek-chat",
+    "embedding_api_key": "sk-39c0e93b53744f2584a45bbf5f0977ce",
+    "embedding_base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "embedding_model_name": "text-embedding-v4",
+    "rerank_api_key": "sk-39c0e93b53744f2584a45bbf5f0977ce",
+    "rerank_base_url": "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank",
+    "rerank_model_name": "qwen3-rerank",
+    "mineru_api_key": "eyJ0eXBlIjoiSldUIiwiYWxnIjoiSFM1MTIifQ.eyJqdGkiOiIyOTcwMDY2OSIsInJvbCI6IlJPTEVfUkVHSVNURVIiLCJpc3MiOiJPcGVuWExhYiIsImlhdCI6MTc2Nzc3MTQ0NSwiY2xpZW50SWQiOiJsa3pkeDU3bnZ5MjJqa3BxOXgydyIsInBob25lIjoiIiwib3BlbklkIjpudWxsLCJ1dWlkIjoiY2M4NzlkYzktMGEyMy00MDM4LTg1NDQtYTdkMGE0MTRiNDY1IiwiZW1haWwiOiIiLCJleHAiOjE3Njg5ODEwNDV9.GAuzGN9W7B8tux7P7MB6b2ffhBkoa-14rvoKsDVb0OjYJ6yMSIjbOOoVa-zS7x82Rn42obx0Esk0AWF1_gma2A"
+}
