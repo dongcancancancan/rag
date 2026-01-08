@@ -406,3 +406,10 @@ response.txt
 # *.h5
 # *.weights
 # *.model
+
+# ============================================
+# 大文件排除（避免推送失败）
+# ============================================
+backend/models_backup/
+fronted/.vite/
+*.incomplete
