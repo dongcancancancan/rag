@@ -163,9 +163,9 @@ async def process_document_task(file_path: str, filename: str, kb_id: int, doc_i
         print(f"Extracted metadata for {filename}: {metadata}")
 
         # 3. 切片 (Parent-Child)
-        chunks = splitter.split_document(content, source=filename, metadata=metadata)
+        parent_chunks, child_chunks = splitter.split_document(content, source=filename, metadata=metadata, kb_id=kb_id)
         
-        if not chunks:
+        if not parent_chunks and not child_chunks:
             print(f"Failed to split {filename} into chunks")
             # 更新状态为失败
             db_doc = db.query(Document).filter(Document.id == doc_id).first()
@@ -174,13 +174,9 @@ async def process_document_task(file_path: str, filename: str, kb_id: int, doc_i
                 db_doc.error_message = "No chunks generated"
                 db.commit()
             return
-            
-        # 给 chunks 加上 kb_id
-        for chunk in chunks:
-            chunk.kb_id = kb_id
-
-        # 3. 向量化并入库 (调用 Embedding 模型)
-        await vector_service.ingest(chunks)
+        
+        # 3. 向量化并入库 - 分别存储父块和子块
+        await vector_service.ingest_parent_child(parent_chunks, child_chunks)
         
         # 更新状态为成功
         db_doc = db.query(Document).filter(Document.id == doc_id).first()
@@ -188,7 +184,7 @@ async def process_document_task(file_path: str, filename: str, kb_id: int, doc_i
             db_doc.status = "completed"
             db.commit()
             
-        print(f"Finished processing {filename}. Ingested {len(chunks)} chunks.")
+        print(f"Finished processing {filename}. Ingested {len(parent_chunks) + len(child_chunks)} chunks.")
     except Exception as e:
         print(f"Error processing {filename}: {e}")
         # 更新状态为失败

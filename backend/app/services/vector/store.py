@@ -162,6 +162,152 @@ class VectorService:
             print(f"Vector ingest failed: {e}")
             # Re-raise to ensure caller knows it failed
             raise e
+    
+    async def ingest_parent_child(self, parent_chunks: List[DocumentChunk], child_chunks: List[DocumentChunk]):
+        """
+        批量入库父分块和子分块
+        
+        参数:
+            parent_chunks: 父分块列表
+            child_chunks: 子分块列表
+        """
+        if not self.client:
+            print("Weaviate client not initialized, skipping ingest.")
+            return
+        
+        print(f"准备入库 {len(parent_chunks)} 个父分块和 {len(child_chunks)} 个子分块")
+        
+        # 先入库父分块
+        if parent_chunks:
+            await self.ingest(parent_chunks)
+            print(f"✅ 父分块入库完成: {len(parent_chunks)} 个")
+        
+        # 再入库子分块
+        if child_chunks:
+            await self.ingest(child_chunks)
+            print(f"✅ 子分块入库完成: {len(child_chunks)} 个")
+        
+        print(f"🎉 父子分块入库完成，总计 {len(parent_chunks) + len(child_chunks)} 个分块")
+    
+    async def get_parent_chunk(self, parent_id: str) -> DocumentChunk:
+        """
+        根据父分块ID获取父分块
+        
+        参数:
+            parent_id: 父分块ID
+            
+        返回:
+            DocumentChunk 对象或 None
+        """
+        if not self.client:
+            print("Weaviate client not initialized.")
+            return None
+        
+        try:
+            query = (
+                self.client.query
+                .get(self.class_name, [
+                    "content", 
+                    "parent_content", 
+                    "source", 
+                    "parent_id", 
+                    "kb_id",
+                    "meta_year",
+                    "meta_tags",
+                    "_additional {id}"
+                ])
+                .with_where({
+                    "path": ["_id"],
+                    "operator": "Equal",
+                    "valueText": parent_id
+                })
+                .with_limit(1)
+            )
+            
+            response = query.do()
+            results = response.get('data', {}).get('Get', {}).get(self.class_name, [])
+            
+            if not results:
+                print(f"未找到父分块: {parent_id}")
+                return None
+            
+            data = results[0]
+            return DocumentChunk(
+                chunk_id=data['_additional']['id'],
+                parent_id=data.get('parent_id', ''),
+                content=data.get('content', ''),
+                parent_content=data.get('parent_content', ''),
+                source=data.get('source', ''),
+                meta_year=data.get('meta_year'),
+                meta_tags=data.get('meta_tags', []),
+                meta_summary=data.get('meta_summary'),
+                kb_id=data.get('kb_id', 0)
+            )
+            
+        except Exception as e:
+            print(f"获取父分块失败: {e}")
+            return None
+    
+    async def get_child_chunks_by_parent(self, parent_id: str, limit: int = 20) -> List[DocumentChunk]:
+        """
+        根据父分块ID获取所有子分块
+        
+        参数:
+            parent_id: 父分块ID
+            limit: 返回数量限制
+            
+        返回:
+            子分块列表
+        """
+        if not self.client:
+            print("Weaviate client not initialized.")
+            return []
+        
+        try:
+            query = (
+                self.client.query
+                .get(self.class_name, [
+                    "content", 
+                    "parent_content", 
+                    "source", 
+                    "parent_id", 
+                    "kb_id",
+                    "meta_year",
+                    "meta_tags",
+                    "_additional {id}"
+                ])
+                .with_where({
+                    "path": ["parent_id"],
+                    "operator": "Equal",
+                    "valueText": parent_id
+                })
+                .with_limit(limit)
+            )
+            
+            response = query.do()
+            results = response.get('data', {}).get('Get', {}).get(self.class_name, [])
+            
+            chunks = []
+            for data in results:
+                chunk = DocumentChunk(
+                    chunk_id=data['_additional']['id'],
+                    parent_id=data.get('parent_id', ''),
+                    content=data.get('content', ''),
+                    parent_content=data.get('parent_content', ''),
+                    source=data.get('source', ''),
+                    meta_year=data.get('meta_year'),
+                    meta_tags=data.get('meta_tags', []),
+                    meta_summary=data.get('meta_summary'),
+                    kb_id=data.get('kb_id', 0)
+                )
+                chunks.append(chunk)
+            
+            print(f"找到 {len(chunks)} 个子分块 (父ID: {parent_id})")
+            return chunks
+            
+        except Exception as e:
+            print(f"获取子分块失败: {e}")
+            return []
 
     async def search(self, query: str, limit: int = None, kb_id: int = None) -> List[SearchResult]:
         search_limit = limit or settings.SEARCH_LIMIT
@@ -232,13 +378,26 @@ class VectorService:
                     url = self.config.rerank_base_url
                     
                     # DashScope API 需要特定的请求格式
-                    payload = {
-                        "input": {
-                            "query": query,
-                            "documents": [doc.get('parent_content', doc['content']) for doc in candidates]
-                        },
-                        "model": self.config.rerank_model_name
-                    }
+                    # 过滤空文档，避免API报错
+                    documents = []
+                    valid_indices = []
+                    for i, doc in enumerate(candidates):
+                        doc_content = doc.get('parent_content', doc.get('content', ''))
+                        if doc_content and doc_content.strip():  # 确保文档不为空
+                            documents.append(doc_content)
+                            valid_indices.append(i)
+                    
+                    if not documents:
+                        print("警告：所有文档内容为空，跳过重排序")
+                        rerank_successful = False
+                    else:
+                        payload = {
+                            "input": {
+                                "query": query,
+                                "documents": documents
+                            },
+                            "model": self.config.rerank_model_name
+                        }
                     
                     headers = {
                         "Authorization": f"Bearer {self.config.rerank_api_key}",
@@ -263,8 +422,11 @@ class VectorService:
                                     for item in result["output"]["results"]:
                                         idx = item.get("index")
                                         score = item.get("relevance_score")
-                                        if idx is not None and idx < len(scores):
-                                            scores[idx] = score
+                                        if idx is not None and idx < len(valid_indices):
+                                            # 映射回原始索引
+                                            original_idx = valid_indices[idx]
+                                            if original_idx < len(scores):
+                                                scores[original_idx] = score
                                     rerank_successful = True
                                     print(f"DashScope重排序成功，得到 {len(scores)} 个分数")
                                     print(f"分数范围: {min(scores):.3f} - {max(scores):.3f}")
