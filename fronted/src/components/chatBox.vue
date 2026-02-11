@@ -4,6 +4,9 @@ import axios from 'axios';
 import { marked } from 'marked';
 import type { ChatMessage } from '@/types';
 
+// 从环境变量获取API基础URL
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
+
 const props = defineProps<{
   kbId: number | null
 }>();
@@ -22,7 +25,7 @@ const sendMessage = async () => {
   loading.value = true;
 
   try {
-    const res = await axios.post('http://localhost:8000/chat', {
+    const res = await axios.post(`${API_BASE_URL}/chat`, {
       query: query,
       kb_id: props.kbId, // 传递当前选中的 kb_id
       filters: {}

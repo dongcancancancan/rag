@@ -134,38 +134,42 @@ class DeepSeekEngine:
             print(f"Chunk metadata extraction failed: {e}")
             return {}
 
-    async def generate_answer(self, query: str, contexts: list) -> str:
+    async def generate_answer(self, query: str, contexts: list, fallback_to_chat: bool = False) -> str:
         """模块 5: 生成 (Citation Enforcement)
         
         Args:
             query: 用户查询
             contexts: SearchResult对象列表，包含检索到的文档信息
+            fallback_to_chat: 如果没有上下文，是否允许闲聊模式
             
         Returns:
             生成的回答，包含引用标注
         """
         try:
-            # 1. 纯闲聊模式 (上下文为空)
+            # 1. 无上下文处理
             if not contexts:
-                system_prompt = """
-                Role: 你是一个专业的知识库助手 (RAG Assistant)。
-                
-                Guidelines:
-                1. 你的名字是"知识库小助手"。
-                2. 当用户问"你是谁"、"你能做什么"时，请回答：
-                   "我是您的知识库小助手。我可以帮助您管理和检索文档知识，通过分析上传的文件来回答您的问题。虽然我基于大语言模型，但我专注于为您提供准确的知识库问答服务。"
-                3. 请保持专业、客观、有帮助的态度。
-                4. 如果问题超出你的能力范围，请礼貌地说明。
-                """
-                # 修正 API 调用: completions.create
-                response = await self.client.chat.completions.create(
-                    model = self.config.llm_model_name,
-                    messages = [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": query}
-                    ]
-                )
-                return response.choices[0].message.content
+                if fallback_to_chat:
+                    # 闲聊模式
+                    system_prompt = """
+                    Role: 你是一个专业的知识库助手 (RAG Assistant)。
+                    
+                    Guidelines:
+                    1. 你的名字是"知识库小助手"。
+                    2. 当用户问"你是谁"、"你能做什么"时，请回答：
+                       "我是您的知识库小助手。我可以帮助您管理和检索文档知识，通过分析上传的文件来回答您的问题。虽然我基于大语言模型，但我专注于为您提供准确的知识库问答服务。"
+                    3. 请保持专业、客观、有帮助的态度。
+                    """
+                    response = await self.client.chat.completions.create(
+                        model = self.config.llm_model_name,
+                        messages = [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": query}
+                        ]
+                    )
+                    return response.choices[0].message.content
+                else:
+                    # 严格限制模式：无文档则不回答
+                    return "抱歉，知识库中未找到与您问题相关的内容。我只能根据知识库中的信息进行回答。"
 
             # 2. RAG 问答模式
             # 生成上下文字符串，包含文档ID和内容

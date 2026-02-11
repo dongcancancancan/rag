@@ -1,8 +1,26 @@
-from fastapi import FastAPI, UploadFile, File, BackgroundTasks, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
+import logging
 import os
+import re
 import shutil
 import sys
+import uuid
+from typing import List, Optional
+
+from fastapi import FastAPI, UploadFile, File, BackgroundTasks, HTTPException, Depends, Form
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.orm import Session
+import uvicorn
+
+# 配置日志
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.StreamHandler(),
+        logging.FileHandler('app.log', encoding='utf-8')
+    ]
+)
+logger = logging.getLogger(__name__)
 
 # 添加当前目录到Python路径，确保可以导入app模块
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -20,9 +38,6 @@ from app.core.config import settings
 from app.core.config_manager import config_manager
 from app.core.database import engine, Base, get_db
 from app.models.db_models import KnowledgeBase, Document
-from sqlalchemy.orm import Session
-from fastapi import Depends, Form
-from typing import List, Optional
 
 # 创建数据库表
 Base.metadata.create_all(bind=engine)
@@ -40,6 +55,28 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+def secure_filename(filename: str) -> str:
+    """生成安全的文件名，防止路径遍历攻击。
+    
+    Args:
+        filename: 原始文件名
+        
+    Returns:
+        安全的文件名，包含UUID前缀和清理后的名称
+    """
+    # 移除路径信息，只保留文件名
+    filename = os.path.basename(filename)
+    
+    # 保留中文字符、字母、数字、点、下划线、连字符
+    # 只移除可能造成安全问题的字符（如路径分隔符、控制字符等）
+    filename = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', filename)
+    
+    # 添加随机UUID前缀防止文件名冲突
+    safe_name = f"{uuid.uuid4().hex}_{filename}"
+    
+    return safe_name
+
 
 # 全局单例服务
 vector_service = VectorService()
@@ -66,7 +103,7 @@ def create_kb(kb: KBCreate, db: Session = Depends(get_db)):
     except HTTPException:
         raise
     except Exception as e:
-        print(f"Error creating KB: {e}")
+        logger.error(f"创建知识库失败: {e}", exc_info=True)
         db.rollback() # 回滚事务
         raise HTTPException(status_code=500, detail=f"Failed to create knowledge base: {str(e)}")
 
@@ -80,6 +117,47 @@ def list_documents(kb_id: int, db: Session = Depends(get_db)):
     """获取知识库下的文档"""
     docs = db.query(Document).filter(Document.kb_id == kb_id).all()
     return docs
+
+@app.delete("/kb/{kb_id}/documents/{doc_id}")
+async def delete_document(kb_id: int, doc_id: int, db: Session = Depends(get_db)):
+    doc = db.query(Document).filter(Document.id == doc_id, Document.kb_id == kb_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    try:
+        await vector_service.delete_chunks_by_document(document_id=doc_id, kb_id=kb_id)
+    except Exception as e:
+        logger.error(f"删除文档向量数据失败: {e}", exc_info=True)
+
+    if doc.file_path and os.path.exists(doc.file_path):
+        try:
+            os.remove(doc.file_path)
+        except Exception as e:
+            logger.warning(f"删除文件失败: {doc.file_path}, 错误: {e}")
+
+    db.delete(doc)
+    db.commit()
+    return {"message": "Document deleted", "doc_id": doc_id}
+
+@app.post("/kb/{kb_id}/documents/{doc_id}/reindex")
+async def reindex_document(background_tasks: BackgroundTasks, kb_id: int, doc_id: int, db: Session = Depends(get_db)):
+    doc = db.query(Document).filter(Document.id == doc_id, Document.kb_id == kb_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    if not doc.file_path or not os.path.exists(doc.file_path):
+        raise HTTPException(status_code=400, detail="Document file not available for reindex")
+
+    try:
+        await vector_service.delete_chunks_by_document(document_id=doc_id, kb_id=kb_id)
+    except Exception as e:
+        logger.error(f"重建前删除旧向量数据失败: {e}", exc_info=True)
+
+    doc.status = "processing"
+    doc.error_message = None
+    db.commit()
+
+    background_tasks.add_task(process_document_task, doc.file_path, doc.filename, kb_id, doc.id, doc.safe_filename or "")
+    return {"message": "Reindex accepted for processing", "doc_id": doc_id}
 
 @app.post("/upload")
 async def upload_file(
@@ -101,9 +179,58 @@ async def upload_file(
             detail=f"File too large. Maximum size is {settings.MAX_FILE_SIZE / (1024 * 1024)}MB"
         )
     
+    # 生成安全文件名
+    safe_name = secure_filename(file.filename)
+    
+    # 保存临时文件
+    os.makedirs(settings.TEMP_DIR, exist_ok=True)
+    temp_path = os.path.join(settings.TEMP_DIR, safe_name)
+    
+    # 先保存文件以计算哈希值
+    with open(temp_path, "wb") as buffer:
+        shutil.copyfileobj(file.file, buffer)
+    
+    # 计算文件哈希值（用于去重）
+    import hashlib
+    with open(temp_path, "rb") as f:
+        file_hash = hashlib.md5(f.read()).hexdigest()
+    
+    # 检查是否已存在相同文件（基于哈希值和知识库ID）
+    existing_doc = db.query(Document).filter(
+        Document.file_hash == file_hash,
+        Document.kb_id == kb_id
+    ).first()
+    
+    if existing_doc:
+        # 如果文件已存在，清理临时文件并返回
+        os.remove(temp_path)
+        logger.info(f"文件已存在（基于哈希值）: {file.filename}, hash: {file_hash}")
+        return {
+            "message": f"File '{file.filename}' already exists in this knowledge base (same content)",
+            "doc_id": existing_doc.id,
+            "status": "duplicate"
+        }
+    
+    # 记录文件哈希值用于调试
+    logger.info(f"新文件上传: {file.filename}, hash: {file_hash}, kb_id: {kb_id}")
+
+    kb_data_dir = os.path.join(settings.DATA_DIR, str(kb_id))
+    os.makedirs(kb_data_dir, exist_ok=True)
+    stored_path = os.path.join(kb_data_dir, safe_name)
+    try:
+        os.replace(temp_path, stored_path)
+    except Exception as e:
+        logger.error(f"保存文件到数据目录失败: {e}", exc_info=True)
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+        raise HTTPException(status_code=500, detail="Failed to store uploaded file")
+    
     # 记录到数据库
     db_doc = Document(
-        filename=file.filename, 
+        filename=file.filename,  # 原始文件名
+        safe_filename=safe_name,  # 安全文件名
+        file_path=stored_path,
+        file_hash=file_hash,  # 文件哈希值
         kb_id=kb_id, 
         status="processing"
     )
@@ -111,26 +238,30 @@ async def upload_file(
     db.commit()
     db.refresh(db_doc)
     
-    # 保存临时文件
-    os.makedirs(settings.TEMP_DIR, exist_ok=True)
-    temp_path = f"{settings.TEMP_DIR}/{file.filename}"
-    with open(temp_path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
-    
-    # 添加到后台任务
-    background_tasks.add_task(process_document_task, temp_path, file.filename, kb_id, db_doc.id)
+    background_tasks.add_task(process_document_task, stored_path, file.filename, kb_id, db_doc.id, safe_name)
     return {"message": "File accepted for processing", "doc_id": db_doc.id}
 
-async def process_document_task(file_path: str, filename: str, kb_id: int, doc_id: int):
-    """后台处理逻辑"""
+async def process_document_task(file_path: str, original_filename: str, kb_id: int, doc_id: int, safe_filename: str):
+    """后台处理逻辑
+    
+    Args:
+        file_path: 临时文件路径
+        original_filename: 原始文件名（用于显示）
+        kb_id: 知识库ID
+        doc_id: 文档ID
+        safe_filename: 安全文件名
+    """
     
     # 获取 DB Session (在后台任务中需要手动创建)
     from app.core.database import SessionLocal
     db = SessionLocal()
     
     try:
-        print(f"Start processing {filename} for KB {kb_id}...")
-        ext = os.path.splitext(filename)[1].lower()
+        logger.info(f"开始处理文件: {original_filename} (安全文件名: {safe_filename}), 知识库ID: {kb_id}")
+        ext = os.path.splitext(original_filename)[1].lower()
+
+        db_doc = db.query(Document).filter(Document.id == doc_id).first()
+        file_hash = db_doc.file_hash if db_doc else None
         
         # 1. 解析 (GPU MinerU 或 CPU Docling)
         content = ""
@@ -149,7 +280,7 @@ async def process_document_task(file_path: str, filename: str, kb_id: int, doc_i
                     content = f.read()
 
         if not content:
-            print(f"Failed to parse {filename}")
+            logger.warning(f"文件解析失败，内容为空: {original_filename}")
             # 更新状态为失败
             db_doc = db.query(Document).filter(Document.id == doc_id).first()
             if db_doc:
@@ -160,13 +291,20 @@ async def process_document_task(file_path: str, filename: str, kb_id: int, doc_i
 
         # 2. 提取文档级元数据
         metadata = await llm_engine.extract_metadata(content)
-        print(f"Extracted metadata for {filename}: {metadata}")
+        logger.info(f"提取文档元数据成功: {original_filename}, 元数据: {metadata}")
 
         # 3. 切片 (Parent-Child)
-        parent_chunks, child_chunks = splitter.split_document(content, source=filename, metadata=metadata, kb_id=kb_id)
+        parent_chunks, child_chunks = splitter.split_document(
+            content,
+            source=original_filename,
+            metadata=metadata,
+            kb_id=kb_id,
+            document_id=doc_id,
+            file_hash=file_hash
+        )
         
         if not parent_chunks and not child_chunks:
-            print(f"Failed to split {filename} into chunks")
+            logger.warning(f"文档切片失败，未生成任何分块: {original_filename}")
             # 更新状态为失败
             db_doc = db.query(Document).filter(Document.id == doc_id).first()
             if db_doc:
@@ -184,9 +322,9 @@ async def process_document_task(file_path: str, filename: str, kb_id: int, doc_i
             db_doc.status = "completed"
             db.commit()
             
-        print(f"Finished processing {filename}. Ingested {len(parent_chunks) + len(child_chunks)} chunks.")
+        logger.info(f"文件处理完成: {original_filename}, 已入库分块数: {len(parent_chunks) + len(child_chunks)}")
     except Exception as e:
-        print(f"Error processing {filename}: {e}")
+        logger.error(f"文件处理过程中发生错误: {original_filename}", exc_info=True)
         # 更新状态为失败
         db_doc = db.query(Document).filter(Document.id == doc_id).first()
         if db_doc:
@@ -195,12 +333,6 @@ async def process_document_task(file_path: str, filename: str, kb_id: int, doc_i
             db.commit()
     finally:
         db.close()
-        # 清理临时文件
-        if os.path.exists(file_path):
-            try:
-                os.remove(file_path)
-            except Exception as e:
-                print(f"Error removing temporary file {file_path}: {e}")
 
 @app.post("/chat", response_model=ChatResponse)
 async def chat_endpoint(req: SearchRequest):
@@ -208,7 +340,7 @@ async def chat_endpoint(req: SearchRequest):
     skip_retrieval_keywords = ["你好", "hello", "hi", "在吗", "你是谁", "你能做什么", "你的功能", "介绍一下你自己"]
     if len(req.query) < 5 or any(k in req.query.strip() for k in skip_retrieval_keywords):
         # 直接调用 LLM 闲聊，不带上下文
-        answer = await llm_engine.generate_answer(req.query, [])
+        answer = await llm_engine.generate_answer(req.query, [], fallback_to_chat=True)
         return ChatResponse(answer=answer, citations=[])
 
     # 2. 检索 + Rerank (Local Models)
@@ -216,12 +348,12 @@ async def chat_endpoint(req: SearchRequest):
         # 传入 kb_id
         results = await vector_service.search(req.query, kb_id=req.kb_id)
     except Exception as e:
-        print(f"Search failed: {e}")
+        logger.error(f"搜索失败: {e}", exc_info=True)
         results = []
     
     # 3. LLM 生成 (DeepSeek API)
-    # 如果没有检索结果，LLM 会基于自身知识回答
-    answer = await llm_engine.generate_answer(req.query, results)
+    # 强制限制：如果没有检索结果，禁止基于自身知识回答
+    answer = await llm_engine.generate_answer(req.query, results, fallback_to_chat=False)
     
     return ChatResponse(answer=answer, citations=results)
 
@@ -238,6 +370,173 @@ async def update_config(config: ModelConfig):
     llm_engine.update_config()
     vector_service.update_config()
     return config
+
+
+# --- Weaviate数据探索API ---
+from app.services.weaviate_explorer import weaviate_explorer
+from typing import Dict, Any
+
+@app.get("/weaviate/statistics")
+async def get_weaviate_statistics():
+    """获取Weaviate统计信息"""
+    try:
+        stats = weaviate_explorer.get_statistics()
+        return stats
+    except Exception as e:
+        logger.error(f"获取Weaviate统计信息失败: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to get weaviate statistics: {str(e)}")
+
+@app.get("/weaviate/chunks")
+async def get_weaviate_chunks(
+    limit: int = 100,
+    offset: int = 0,
+    kb_id: Optional[int] = None
+):
+    """获取Weaviate中的分块数据
+    
+    Args:
+        limit: 返回数量限制
+        offset: 偏移量
+        kb_id: 知识库ID过滤
+    """
+    try:
+        if kb_id:
+            chunks = weaviate_explorer.get_chunks_by_kb(kb_id, limit)
+        else:
+            chunks = weaviate_explorer.get_all_chunks(limit, offset)
+        
+        return {
+            "chunks": chunks,
+            "total": len(chunks),
+            "limit": limit,
+            "offset": offset,
+            "kb_id": kb_id
+        }
+    except Exception as e:
+        logger.error(f"获取Weaviate分块数据失败: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to get weaviate chunks: {str(e)}")
+
+@app.get("/weaviate/chunks/{chunk_id}")
+async def get_weaviate_chunk_detail(chunk_id: str):
+    """获取分块详情"""
+    try:
+        chunk = weaviate_explorer.get_chunk_by_id(chunk_id)
+        if not chunk:
+            raise HTTPException(status_code=404, detail=f"Chunk not found: {chunk_id}")
+        return chunk
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"获取分块详情失败: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to get chunk detail: {str(e)}")
+
+@app.get("/weaviate/search")
+async def search_weaviate_chunks(
+    query: str,
+    limit: int = 50
+):
+    """搜索Weaviate中的分块"""
+    try:
+        if not query or not query.strip():
+            raise HTTPException(status_code=400, detail="Search query cannot be empty")
+        
+        chunks = weaviate_explorer.search_chunks(query.strip(), limit)
+        
+        return {
+            "query": query,
+            "chunks": chunks,
+            "total": len(chunks),
+            "limit": limit
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"搜索Weaviate分块失败: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to search weaviate chunks: {str(e)}")
+
+@app.get("/weaviate/parent-chunks")
+async def get_parent_chunks(
+    limit: int = 100,
+    offset: int = 0,
+    kb_id: Optional[int] = None
+):
+    """获取所有父分块数据
+    
+    Args:
+        limit: 返回数量限制
+        offset: 偏移量
+        kb_id: 知识库ID过滤
+    """
+    try:
+        parent_chunks = weaviate_explorer.get_parent_chunks(limit, offset)
+        
+        # 如果有kb_id过滤，过滤结果
+        if kb_id is not None:
+            parent_chunks = [chunk for chunk in parent_chunks if chunk.get('kb_id') == kb_id]
+        
+        return {
+            "parent_chunks": parent_chunks,
+            "total": len(parent_chunks),
+            "limit": limit,
+            "offset": offset,
+            "kb_id": kb_id
+        }
+    except Exception as e:
+        logger.error(f"获取父分块数据失败: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to get parent chunks: {str(e)}")
+
+@app.get("/weaviate/parent-chunks/{parent_id}/children")
+async def get_child_chunks_by_parent(
+    parent_id: str,
+    limit: int = 50
+):
+    """根据父分块ID获取所有子分块
+    
+    Args:
+        parent_id: 父分块ID
+        limit: 返回数量限制
+    """
+    try:
+        child_chunks = weaviate_explorer.get_child_chunks_by_parent_id(parent_id, limit)
+        
+        return {
+            "parent_id": parent_id,
+            "child_chunks": child_chunks,
+            "total": len(child_chunks),
+            "limit": limit
+        }
+    except Exception as e:
+        logger.error(f"获取子分块数据失败: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to get child chunks: {str(e)}")
+
+@app.get("/weaviate/hierarchy")
+async def get_parent_child_hierarchy(
+    limit: int = 50,
+    kb_id: Optional[int] = None
+):
+    """获取父子分块层次结构
+    
+    Args:
+        limit: 返回父分块数量限制
+        kb_id: 知识库ID过滤
+    """
+    try:
+        hierarchy = weaviate_explorer.get_parent_child_hierarchy(limit)
+        
+        # 如果有kb_id过滤，过滤结果
+        if kb_id is not None:
+            hierarchy = [parent for parent in hierarchy if parent.get('kb_id') == kb_id]
+        
+        return {
+            "hierarchy": hierarchy,
+            "total_parents": len(hierarchy),
+            "total_children": sum(len(parent.get('children', [])) for parent in hierarchy),
+            "limit": limit,
+            "kb_id": kb_id
+        }
+    except Exception as e:
+        logger.error(f"获取父子层次结构失败: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to get parent-child hierarchy: {str(e)}")
 
 if __name__ == "__main__":
     import uvicorn

@@ -328,11 +328,13 @@ $RECYCLE.BIN/
 # Backend specific
 backend/.env
 backend/.venv/
-backend/data/sql_app.db
-backend/data/*.db
-backend/data/*.db-journal
+backend/data/*
+!backend/data/.gitkeep
 backend/temp/
-backend/models/  # 大模型文件，建议使用git-lfs管理
+# backend/models/ 目录用于存放下载的大模型权重，而非代码（代码在 backend/app/models）
+backend/models/
+backend/model_config.json
+backend/__pycache__/
 
 # Frontend specific
 fronted/node_modules/

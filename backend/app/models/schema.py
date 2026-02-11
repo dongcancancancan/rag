@@ -8,6 +8,8 @@ class DocumentChunk(BaseModel):
     parent_id: str
     content: str                # 子块: 用于向量检索(200-300 token)
     parent_content: str         # 父块: 用于向量检索(800-1000 token)
+    document_id: int = 0
+    file_hash: Optional[str] = None
     meta_year: Optional[int] = None
     meta_tags: List[str] = []
     meta_summary: Optional[str] = None
@@ -25,6 +27,13 @@ class SearchResult(BaseModel):
     content: str
     score: float
     metadata: Dict[str, Any]
+    parent_id: Optional[str] = None
+    parent_content: Optional[str] = None
+    child_content: Optional[str] = None
+    source: Optional[str] = None
+    meta_summary: Optional[str] = None
+    meta_tags: Optional[List[str]] = None
+    meta_year: Optional[int] = None
 
 class ChatResponse(BaseModel):
     """聊天响应"""

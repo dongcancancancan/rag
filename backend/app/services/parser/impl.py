@@ -1,7 +1,10 @@
+import logging
 import os
 import shutil
 import tempfile
 from docling.document_converter import DocumentConverter
+
+logger = logging.getLogger(__name__)
 
 # 尝试导入新版 magic-pdf
 try:
@@ -9,7 +12,7 @@ try:
     HAS_MAGIC_PDF = True
 except ImportError:
     HAS_MAGIC_PDF = False
-    print("Warning: magic-pdf not installed or version incompatible. PDF parsing will fall back to pdfplumber.")
+    logger.warning("magic-pdf未安装或版本不兼容，PDF解析将回退到pdfplumber")
 
 # 尝试导入 pdfplumber 作为备用方案
 try:
@@ -17,7 +20,7 @@ try:
     HAS_PDFPLUMBER = True
 except ImportError:
     HAS_PDFPLUMBER = False
-    print("Warning: pdfplumber not installed. PDF parsing may fail.")
+    logger.warning("pdfplumber未安装，PDF解析可能失败")
 
 class RealParserService:
     def __init__(self):
@@ -31,13 +34,13 @@ class RealParserService:
             return magic_pdf_content
         
         # 如果 magic-pdf 失败，尝试 pdfplumber
-        print("magic-pdf failed, falling back to pdfplumber...")
+        logger.info("magic-pdf解析失败，回退到pdfplumber")
         pdfplumber_content = await self._parse_with_pdfplumber(file_path)
         if pdfplumber_content:
             return pdfplumber_content
         
         # 如果都失败，返回空字符串
-        print("Both magic-pdf and pdfplumber failed to parse the PDF")
+        logger.error("magic-pdf和pdfplumber都未能解析PDF文件")
         return ""
 
     async def _parse_with_magic_pdf(self, file_path: str) -> str:
@@ -101,9 +104,7 @@ class RealParserService:
                 return md_content
 
         except Exception as e:
-            print(f"MinerU Error: {e}")
-            import traceback
-            traceback.print_exc()
+            logger.error(f"MinerU解析错误: {e}", exc_info=True)
             return ""
 
     async def _parse_with_pdfplumber(self, file_path: str) -> str:
@@ -130,9 +131,7 @@ class RealParserService:
             return "\n\n".join(content_parts) if content_parts else ""
             
         except Exception as e:
-            print(f"pdfplumber Error: {e}")
-            import traceback
-            traceback.print_exc()
+            logger.error(f"pdfplumber解析错误: {e}", exc_info=True)
             return ""
 
     async def parse_docling(self, file_path: str) -> str:
@@ -141,5 +140,5 @@ class RealParserService:
             res = self.docling.convert(file_path)
             return res.document.export_to_markdown()
         except Exception as e:
-            print(f"Docling Error: {e}")
+            logger.error(f"Docling解析错误: {e}", exc_info=True)
             return ""

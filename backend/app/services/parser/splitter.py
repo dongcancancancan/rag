@@ -16,7 +16,15 @@ class ParentChildSplitter:
             chunk_overlap=50
         )
 
-    def split_document(self, raw_text: str, source: str, metadata: dict = None, kb_id: int = 0) -> Tuple[List[DocumentChunk], List[DocumentChunk]]:
+    def split_document(
+        self,
+        raw_text: str,
+        source: str,
+        metadata: dict = None,
+        kb_id: int = 0,
+        document_id: int = 0,
+        file_hash: str | None = None
+    ) -> Tuple[List[DocumentChunk], List[DocumentChunk]]:
         """
         分割文档为父分块和子分块
         
@@ -32,10 +40,12 @@ class ParentChildSplitter:
         # 1. 切分父块
         parent_docs = self.parent_splitter.create_documents([raw_text])
         
-        for p_doc in parent_docs:
+        for parent_index, p_doc in enumerate(parent_docs):
             p_content = p_doc.page_content
-            # 生成确定性 Parent ID (基于内容哈希)
-            parent_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, p_content[:50]))
+            parent_id = str(uuid.uuid5(
+                uuid.NAMESPACE_DNS,
+                f"{kb_id}:{document_id}:{parent_index}:{p_content[:50]}"
+            ))
             
             # 创建父分块
             parent_chunk = DocumentChunk(
@@ -44,6 +54,8 @@ class ParentChildSplitter:
                 content=p_content,
                 parent_content="",  # 父分块没有父内容
                 source=source,
+                document_id=document_id,
+                file_hash=file_hash,
                 meta_year=metadata.get('meta_year'),
                 meta_tags=metadata.get('meta_tags', []),
                 meta_summary=metadata.get('meta_summary'),
@@ -60,6 +72,8 @@ class ParentChildSplitter:
                     content=c_doc.page_content,
                     parent_content=p_content[:200],  # 只存储父内容片段，避免冗余
                     source=source,
+                    document_id=document_id,
+                    file_hash=file_hash,
                     meta_year=metadata.get('meta_year'),
                     meta_tags=metadata.get('meta_tags', []),
                     meta_summary=metadata.get('meta_summary'),
@@ -69,10 +83,18 @@ class ParentChildSplitter:
                 
         return parent_chunks, child_chunks
     
-    def split_document_legacy(self, raw_text: str, source: str, metadata: dict = None, kb_id: int = 0) -> List[DocumentChunk]:
+    def split_document_legacy(
+        self,
+        raw_text: str,
+        source: str,
+        metadata: dict = None,
+        kb_id: int = 0,
+        document_id: int = 0,
+        file_hash: str | None = None
+    ) -> List[DocumentChunk]:
         """
         旧版本的分割方法（向后兼容）
         只返回子分块，不返回父分块
         """
-        _, child_chunks = self.split_document(raw_text, source, metadata, kb_id)
+        _, child_chunks = self.split_document(raw_text, source, metadata, kb_id, document_id, file_hash)
         return child_chunks

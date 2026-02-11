@@ -22,6 +22,16 @@ const router = createRouter({
       name: 'settings',
       component: () => import('../views/SettingsView.vue'),
     },
+    {
+      path: '/weaviate-explorer',
+      name: 'weaviate-explorer',
+      component: () => import('../views/WeaviateExplorerView.vue'),
+    },
+    {
+      path: '/parent-child-explorer',
+      name: 'parent-child-explorer',
+      component: () => import('../views/ParentChildExplorerView.vue'),
+    },
   ],
 })
 

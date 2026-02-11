@@ -20,9 +20,10 @@ class Document(Base):
     __tablename__ = "documents"
 
     id = Column(Integer, primary_key=True, index=True)
-    filename = Column(String, nullable=False)
+    filename = Column(String, nullable=False)  # 原始文件名（用于显示）
+    safe_filename = Column(String, nullable=True)  # 安全文件名（用于处理）
     file_path = Column(String, nullable=True) # 原始文件存储路径 (可选)
-    file_hash = Column(String, index=True) # 用于去重
+    file_hash = Column(String, index=True, nullable=True) # 用于去重
     status = Column(String, default="pending") # pending, processing, completed, failed
     error_message = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)

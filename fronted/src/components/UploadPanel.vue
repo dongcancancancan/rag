@@ -12,6 +12,8 @@ const files = ref<File[]>([]);
 const uploadStatus = ref<'idle' | 'uploading' | 'success' | 'error'>('idle');
 const uploadMessage = ref('');
 const supportedFormats = ['.pdf', '.docx', '.pptx', '.txt', '.md'];
+const acceptFormats = '.pdf,.docx,.pptx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation,text/plain,text/markdown';
+const fileInputRef = ref<HTMLInputElement | null>(null);
 
 const kbList = ref<KnowledgeBase[]>([]);
 const selectedKbId = ref<number | null>(null);
@@ -159,9 +161,9 @@ const uploadFiles = async () => {
     
     // 清空文件列表并刷新文档列表
     files.value = [];
-    const fileInput = document.getElementById('fileInput') as HTMLInputElement;
-    if (fileInput) {
-      fileInput.value = '';
+    // 使用 ref 来清空文件输入
+    if (fileInputRef.value) {
+      fileInputRef.value.value = '';
     }
     if (selectedKbId.value) {
         fetchDocuments(selectedKbId.value);
@@ -253,7 +255,7 @@ onMounted(() => {
             上传新文档
           </label>
           <div class="w-full">
-            <label for="fileInput" class="group flex flex-col items-center justify-center w-full h-48 border border-dashed border-[#C7C7CC] rounded-[14px] cursor-pointer bg-[#F2F2F7]/50 hover:bg-[#F2F2F7] hover:border-[#007AFF] transition-all duration-200">
+            <label for="fileInputElement" class="group flex flex-col items-center justify-center w-full h-48 border border-dashed border-[#C7C7CC] rounded-[14px] cursor-pointer bg-[#F2F2F7]/50 hover:bg-[#F2F2F7] hover:border-[#007AFF] transition-all duration-200">
               <div class="flex flex-col items-center justify-center pt-5 pb-6">
                 <div class="w-12 h-12 bg-white rounded-full shadow-sm flex items-center justify-center mb-3 group-hover:scale-110 transition-transform duration-200">
                   <svg class="w-6 h-6 text-[#007AFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
@@ -266,10 +268,11 @@ onMounted(() => {
                 <p class="text-[13px] text-[#8E8E93]">{{ supportedFormats.join(', ') }}</p>
               </div>
               <input 
-                id="fileInput"
+                id="fileInputElement"
+                ref="fileInputRef"
                 type="file" 
                 multiple 
-                :accept="supportedFormats.join(',')"
+                :accept="acceptFormats"
                 @change="handleFileSelect"
                 class="hidden"
               />
